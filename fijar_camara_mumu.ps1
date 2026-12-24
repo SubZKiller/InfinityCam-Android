@@ -1,102 +1,41 @@
-# fijar_camara_mumu.ps1 - Diagnostico y configuracion de camara en MuMuPlayer 12
+# fijar_camara_mumu.ps1 - Diagnostico de camara en MuMuPlayer 12 / 15 (MuMuNx)
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  InfinityLive - Diagnostico y Fijado de Camara en MuMuPlayer" -ForegroundColor Cyan
+Write-Host "  InfinityLive - Inspeccion de Config MuMuPlayer 12/15" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
 
-Write-Host "[1] Camaras detectadas en Windows:" -ForegroundColor Yellow
-$cams = Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue |
-    Where-Object { $_.PNPClass -in @("Camera", "Image") -or $_.Name -match "Camera|Webcam|InfinityLive|Iriun|Camo|OBS|Unity" } |
-    Select-Object -ExpandProperty Name -Unique
-if ($cams) {
-    $cams | ForEach-Object { Write-Host "   - $_" }
-} else {
-    Write-Host "   (No se listaron camaras por WMI)"
-}
-Write-Host ""
-
-Write-Host "[2] Buscando archivos de configuracion de MuMuPlayer..." -ForegroundColor Yellow
-$roots = @(
-    "C:\Program Files\Netease",
-    "C:\Program Files (x86)\Netease",
-    "D:\Program Files\Netease",
-    "C:\MuMuPlayerGlobal-12.0",
-    "D:\MuMuPlayerGlobal-12.0",
-    "$env:LOCALAPPDATA\Netease",
-    "$env:APPDATA\Netease",
-    "$env:USERPROFILE\Documents\MuMuSharedFolder"
-) | Where-Object { Test-Path $_ }
-
-$configs = @()
-foreach ($r in $roots) {
-    $found = Get-ChildItem -Path $r -Recurse -Filter "*config*.json" -ErrorAction SilentlyContinue
-    if ($found) { $configs += $found }
-}
-
-if ($configs.Count -eq 0) {
-    Write-Host "[AVISO] No se encontraron archivos *config*.json de MuMu en las rutas tipicas." -ForegroundColor Red
-    Write-Host "Buscando ubicacion de MuMuPlayer.exe en accesos directos..."
-    $lnk = Get-ChildItem "$env:PUBLIC\Desktop","$env:USERPROFILE\Desktop","$env:ProgramData\Microsoft\Windows\Start Menu" -Recurse -Filter "*MuMu*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 3
-    if ($lnk) {
-        $sh = New-Object -ComObject WScript.Shell
-        foreach ($l in $lnk) {
-            $t = $sh.CreateShortcut($l.FullName).TargetPath
-            Write-Host "   Acceso directo: $($l.Name) -> $t"
-        }
-    }
+$vmDir = Get-ChildItem "C:\Program Files\Netease\MuMuPlayer\vms" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $vmDir) {
+    Write-Host "[ERROR] No se encontro carpeta vms en C:\Program Files\Netease\MuMuPlayer\vms" -ForegroundColor Red
     return
 }
 
-$hits = @()
-foreach ($f in $configs) {
-    $m = Select-String -Path $f.FullName -Pattern "camera" -CaseSensitive:$false -ErrorAction SilentlyContinue
-    if ($m) {
-        $hits += [PSCustomObject]@{ File = $f.FullName; Matches = $m }
+$cfgDir = Join-Path $vmDir.FullName "configs"
+Write-Host "Instancia detectada: $($vmDir.Name)" -ForegroundColor Green
+Write-Host "Carpeta configs: $cfgDir" -ForegroundColor Green
+Write-Host ""
+
+foreach ($name in @("customer_config.json", "extra_config.json", "shell_config.json")) {
+    $p = Join-Path $cfgDir $name
+    if (Test-Path $p) {
+        Write-Host "=== $name ===" -ForegroundColor Yellow
+        Get-Content -LiteralPath $p -Raw -Encoding UTF8
         Write-Host ""
-        Write-Host "Archivo: $($f.FullName)" -ForegroundColor Green
-        foreach ($line in $m) {
-            Write-Host ("   L{0}: {1}" -f $line.LineNumber, $line.Line.Trim())
-        }
     }
 }
 
-if ($hits.Count -eq 0) {
-    Write-Host "Se encontraron $($configs.Count) archivos config*.json, pero ninguno contiene la palabra 'camera':" -ForegroundColor Yellow
-    $configs | ForEach-Object { Write-Host "   - $($_.FullName)" }
-    return
+$vmCfg = Join-Path $cfgDir "vm_config.json"
+if (Test-Path $vmCfg) {
+    Write-Host "=== vm_config.json (filtrado por cam/video/capture/audio/device/EMEET/Infinity) ===" -ForegroundColor Yellow
+    Select-String -Path $vmCfg -Pattern "cam|video|capture|emeet|integrated|infinity|vcam|webcam|media|mic" -CaseSensitive:$false |
+        ForEach-Object { Write-Host ("  L{0}: {1}" -f $_.LineNumber, $_.Line.Trim()) }
 }
 
 Write-Host ""
-$resp = Read-Host "Deseas intentar fijar 'InfinityLive Camera' en estos archivos? (S/N)"
-if ($resp -notmatch "^[sSyY]") {
-    Write-Host "Sin cambios. Copia la salida de arriba si necesitas ayuda." -ForegroundColor Cyan
-    return
+Write-Host "=== Procesos de camara virtual InfinityLive activos ahora ===" -ForegroundColor Yellow
+$proc = Get-Process -Name "*InfinityLive*","*python*" -ErrorAction SilentlyContinue
+if ($proc) {
+    $proc | Select-Object Name, Id | Format-Table -AutoSize
+} else {
+    Write-Host "  (Ninguno activo ahora mismo)"
 }
-
-$mumuRunning = Get-Process -Name "*MuMu*","*Nemu*" -ErrorAction SilentlyContinue
-if ($mumuRunning) {
-    Write-Host "[AVISO] Cierra MuMuPlayer completamente antes de modificar su configuracion y vuelve a ejecutar este script." -ForegroundColor Red
-    return
-}
-
-foreach ($h in $hits) {
-    $path = $h.File
-    $bak = "$path.bak"
-    Copy-Item -LiteralPath $path -Destination $bak -Force
-    $raw = Get-Content -LiteralPath $path -Raw -Encoding UTF8
-    # Reemplaza valores de nombre de camara conocidos en JSON de MuMu sin romper estructura
-    $updated = [regex]::Replace(
-        $raw,
-        '("(?:camera_name|capture_camera|camera_device|selected_camera|camera)"\s*:\s*")([^"]*)(")',
-        '${1}InfinityLive Camera${3}',
-        [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
-    )
-    if ($updated -ne $raw) {
-        [System.IO.File]::WriteAllText($path, $updated, (New-Object System.Text.UTF8Encoding($false)))
-        Write-Host "[OK] Actualizado: $path (respaldo en $bak)" -ForegroundColor Green
-    } else {
-        Write-Host "[INFO] Sin coincidencia exacta de clave en $path (puedes enviarme las lineas L* de arriba para ajustarlo)." -ForegroundColor Yellow
-    }
-}
-Write-Host ""
-Write-Host "Listo. Abre primero InfinityLive (En Vivo) y luego MuMuPlayer." -ForegroundColor Cyan
